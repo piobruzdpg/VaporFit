@@ -48,12 +48,12 @@ jobs:
       matrix:
         include:
           - name: macOS Apple Silicon (arm64)
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             asset: macOS_AppleSilicon_arm64.zip
             platform: macos
           - name: macOS Intel (x86_64)
-            os: macos-14
+            os: macos-latest
             target: x86_64-apple-darwin
             asset: macOS_Intel_x86_64.zip
             platform: macos
