@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 use eframe::egui;
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points};
+use egui_plot::{Corner, Legend, Line, LineStyle, Plot, PlotPoints, Points};
 use rfd::FileDialog;
 
 use math::{
@@ -691,10 +691,40 @@ fn write_spectra_matrix(
     Ok(())
 }
 
-fn spectroscopic_plot<'a>(id: &'a str, reset: bool) -> Plot<'a> {
+fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
+    let mut visuals = if dark_mode {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    if dark_mode {
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(54, 61, 71);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(54, 61, 71);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(86, 96, 112));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(68, 78, 92);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(68, 78, 92);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(125, 140, 160));
+    } else {
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(212, 220, 229);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(212, 220, 229);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(148, 163, 180));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(192, 204, 217);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(192, 204, 217);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(112, 130, 150));
+    }
+    ctx.set_visuals(visuals);
+}
+
+fn spectroscopic_plot<'a>(id: &'a str, reset: bool, y_label: &'a str) -> Plot<'a> {
     let mut p = Plot::new(id)
-        .legend(Legend::default())
-        .x_axis_label("Wavenumber (cm⁻¹)")
+        .legend(Legend::default().position(Corner::LeftTop))
+        .x_axis_label("Wavenumber [cm⁻¹]")
+        .y_axis_label(y_label)
+        .y_axis_min_width(54.0)
         .x_axis_formatter(|mark, _range| format!("{:.0}", -mark.value))
         .label_formatter(|name, value| {
             if name.is_empty() {
@@ -746,18 +776,13 @@ impl eframe::App for VaporFitApp {
             ui.horizontal(|ui| {
                 ui.label(&self.status_msg);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let theme_label = if self.dark_mode {
-                        "Theme: Light"
-                    } else {
-                        "Theme: Dark"
-                    };
+                    let theme_label = if self.dark_mode { "Light" } else { "Dark" };
                     if ui.small_button(theme_label).clicked() {
                         self.dark_mode = !self.dark_mode;
-                        if self.dark_mode {
-                            ctx.set_visuals(egui::Visuals::dark());
-                        } else {
-                            ctx.set_visuals(egui::Visuals::light());
-                        }
+                        apply_theme(ctx, self.dark_mode);
+                    }
+                    if ui.small_button("About").clicked() {
+                        self.show_about_win = true;
                     }
                 });
             });
@@ -766,143 +791,188 @@ impl eframe::App for VaporFitApp {
         // Left control panel
         egui::SidePanel::left("control_panel")
             .resizable(false)
-            .exact_width(195.0)
+            .exact_width(210.0)
             .show(ctx, |ui| {
-                ui.add_space(6.0);
-                ui.heading("VaporFit 2.0");
-                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.heading("VaporFit 2.0.1");
+                    ui.label(
+                        egui::RichText::new("FTIR atmospheric vapor correction")
+                            .small()
+                            .weak(),
+                    );
+                    ui.separator();
 
-                let btn_size = egui::vec2(175.0, 28.0);
+                    let btn_size = egui::vec2(188.0, 26.0);
 
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Load Spectra"))
-                    .on_hover_text("Load sample spectra (*.csv, *.dpt, *.spc, *.opus, *.spa, *.spg)")
-                    .clicked()
-                {
-                    self.open_files_dialog(false);
-                }
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Load Spectra Folder"))
-                    .on_hover_text("Load all spectra from a selected folder")
-                    .clicked()
-                {
-                    self.open_folder_dialog(false);
-                }
-
-                ui.add_space(4.0);
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Load ATM Files"))
-                    .on_hover_text("Load atmospheric reference spectra for subtraction")
-                    .clicked()
-                {
-                    self.open_files_dialog(true);
-                }
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Load ATM Folder"))
-                    .on_hover_text("Load all ATM spectra from a selected folder")
-                    .clicked()
-                {
-                    self.open_folder_dialog(true);
-                }
-
-                ui.add_space(8.0);
-                if ui
-                    .add_sized(
-                        btn_size,
-                        egui::Button::new(egui::RichText::new("Correct!").strong()),
-                    )
-                    .on_hover_text("Run automatic atmospheric vapor correction")
-                    .clicked()
-                {
-                    self.perform_correction();
-                }
-
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Find Optimum"))
-                    .on_hover_text("Search for optimal Savitzky-Golay filter window width")
-                    .clicked()
-                {
-                    self.find_optimal_sg();
-                }
-
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Correction Parameters"))
-                    .on_hover_text("Display subtraction coefficients for ATM spectra")
-                    .clicked()
-                {
-                    if self.fit_params.is_empty() {
-                        self.error_msg = Some("Please run spectrum correction first.".into());
-                    } else {
-                        self.show_params_win = true;
+                    ui.label(egui::RichText::new("1. Data Loading").strong());
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Load Sample Spectra..."))
+                        .on_hover_text("Load sample FTIR spectra (*.csv, *.dpt, *.spc, *.opus, *.spa, *.spg, *.txt)")
+                        .clicked()
+                    {
+                        self.open_files_dialog(false);
                     }
-                }
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Load Sample Folder..."))
+                        .on_hover_text("Load all compatible spectra from a selected folder")
+                        .clicked()
+                    {
+                        self.open_folder_dialog(false);
+                    }
 
-                if ui
-                    .add_sized(btn_size, egui::Button::new("PCA"))
-                    .on_hover_text("Principal Component Analysis (PCA) before and after correction")
-                    .clicked()
-                {
-                    self.run_pca();
-                }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Load ATM Files..."))
+                        .on_hover_text("Load atmospheric water vapor / CO₂ reference spectra for subtraction")
+                        .clicked()
+                    {
+                        self.open_files_dialog(true);
+                    }
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Load ATM Folder..."))
+                        .on_hover_text("Load all atmospheric reference spectra from a selected folder")
+                        .clicked()
+                    {
+                        self.open_folder_dialog(true);
+                    }
 
-                ui.add_space(8.0);
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Save Report"))
-                    .on_hover_text("Export complete analysis report to CSV files")
-                    .clicked()
-                {
-                    self.save_report();
-                }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Loaded: {} sample · {} ATM",
+                            self.spectra.len(),
+                            self.atm_spectra.len()
+                        ))
+                        .small()
+                        .weak(),
+                    );
 
-                if ui
-                    .add_sized(btn_size, egui::Button::new("Save Spectra"))
-                    .on_hover_text("Export corrected spectra (corr_*.csv) next to source files")
-                    .clicked()
-                {
-                    self.save_corrected_spectra();
-                }
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(egui::RichText::new("2. Parameters").strong());
 
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label(egui::RichText::new("Parameters").strong());
+                    egui::Grid::new("params_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 5.0])
+                        .show(ui, |ui| {
+                            ui.label("SG polynomial:")
+                                .on_hover_text("Polynomial order of the Savitzky–Golay smoothing filter (typically 3)");
+                            ui.add(egui::TextEdit::singleline(&mut self.sg_poly_str).desired_width(56.0));
+                            ui.end_row();
 
-                egui::Grid::new("params_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("SG polynomial:");
-                        ui.add(egui::TextEdit::singleline(&mut self.sg_poly_str).desired_width(50.0));
-                        ui.end_row();
+                            ui.label("SG points:")
+                                .on_hover_text("Odd window width (number of data points) for Savitzky–Golay residual extraction");
+                            ui.add(egui::TextEdit::singleline(&mut self.sg_points_str).desired_width(56.0));
+                            ui.end_row();
 
-                        ui.label("SG points:");
-                        ui.add(egui::TextEdit::singleline(&mut self.sg_points_str).desired_width(50.0));
-                        ui.end_row();
+                            ui.label("Min ν [cm⁻¹]:")
+                                .on_hover_text("Lower wavenumber boundary for correction and analysis");
+                            ui.add(egui::TextEdit::singleline(&mut self.min_wavenb_str).desired_width(56.0));
+                            ui.end_row();
 
-                        ui.label("Min wavenumber:");
-                        ui.add(egui::TextEdit::singleline(&mut self.min_wavenb_str).desired_width(50.0));
-                        ui.end_row();
+                            ui.label("Max ν [cm⁻¹]:")
+                                .on_hover_text("Upper wavenumber boundary for correction and analysis");
+                            ui.add(egui::TextEdit::singleline(&mut self.max_wavenb_str).desired_width(56.0));
+                            ui.end_row();
 
-                        ui.label("Max wavenumber:");
-                        ui.add(egui::TextEdit::singleline(&mut self.max_wavenb_str).desired_width(50.0));
-                        ui.end_row();
+                            ui.label("PC count:")
+                                .on_hover_text("Number of principal components computed in PCA diagnostics");
+                            ui.add(egui::TextEdit::singleline(&mut self.pc_count_str).desired_width(56.0));
+                            ui.end_row();
+                        });
 
-                        ui.label("PC count:");
-                        ui.add(egui::TextEdit::singleline(&mut self.pc_count_str).desired_width(50.0));
-                        ui.end_row();
-                    });
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(egui::RichText::new("3. Correction & Analysis").strong());
 
-                ui.add_space(12.0);
-                ui.separator();
-                if ui.add_sized(btn_size, egui::Button::new("About")).clicked() {
-                    self.show_about_win = true;
-                }
+                    if ui
+                        .add_sized(
+                            btn_size,
+                            egui::Button::new(egui::RichText::new("Correct!").strong()),
+                        )
+                        .on_hover_text("Fit and subtract ATM reference spectra using analytical OLS on SG high-pass residuals")
+                        .clicked()
+                    {
+                        self.perform_correction();
+                    }
+
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Find Optimum SG"))
+                        .on_hover_text("Sweep SG window widths using SD, SDV, and SSI smoothness metrics")
+                        .clicked()
+                    {
+                        self.find_optimal_sg();
+                    }
+
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Subtraction Params"))
+                        .on_hover_text("Plot fitted subtraction coefficients for every ATM reference spectrum")
+                        .clicked()
+                    {
+                        if self.fit_params.is_empty() {
+                            self.error_msg = Some("Please run spectrum correction first.".into());
+                        } else {
+                            self.show_params_win = true;
+                        }
+                    }
+
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("PCA Diagnostics"))
+                        .on_hover_text("Compare Principal Component Analysis before and after vapor correction")
+                        .clicked()
+                    {
+                        self.run_pca();
+                    }
+
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(egui::RichText::new("4. Export").strong());
+
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Save Report (CSV)"))
+                        .on_hover_text("Export metadata, original/ATM/corrected matrices, coefficients, and PCA CSVs")
+                        .clicked()
+                    {
+                        self.save_report();
+                    }
+
+                    if ui
+                        .add_sized(btn_size, egui::Button::new("Save Corrected CSV"))
+                        .on_hover_text("Save individual corrected spectra (corr_*.csv) next to the source files")
+                        .clicked()
+                    {
+                        self.save_corrected_spectra();
+                    }
+                });
             });
 
-        // Main plot area (2 top panels + 1 bottom panel)
+        // Main plot area (header + 2 top panels + 1 bottom panel)
         egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Workflow: 1) Load Sample  ->  2) Load ATM  ->  3) Set ν range / SG  ->  4) Correct!",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Reset Zoom").clicked() {
+                        self.reset_main_plots = true;
+                    }
+                    ui.label(
+                        egui::RichText::new("Scroll: Zoom · Drag: Pan · Dbl-Click: Reset")
+                            .small()
+                            .weak(),
+                    );
+                });
+            });
+            ui.separator();
+
             let avail = ui.available_size();
-            let top_h = (avail.y * 0.36).max(150.0);
-            let bot_h = (avail.y - top_h - 12.0).max(200.0);
+            let hdr_h = 18.0;
+            let top_h = ((avail.y - hdr_h * 2.0 - 14.0) * 0.40).max(150.0);
+            let bot_h = (avail.y - top_h - hdr_h * 2.0 - 14.0).max(190.0);
             let half_w = (avail.x * 0.5 - 6.0).max(150.0);
 
             let (plot_wn, plot_raw, plot_atm) = if let Some(ref wn_f) = self.wavenb_filtered {
@@ -919,110 +989,136 @@ impl eframe::App for VaporFitApp {
 
             ui.horizontal(|ui| {
                 // Top left: Sample spectra
-                ui.allocate_ui(egui::vec2(half_w, top_h), |ui| {
-                    spectroscopic_plot("raw_spectra_plot", self.reset_main_plots).show(
-                        ui,
-                        |plot_ui| {
-                            if !plot_raw.is_empty() {
-                                for (i, y_vec) in plot_raw.iter().enumerate() {
-                                    let pts: PlotPoints = plot_wn
-                                        .iter()
-                                        .zip(y_vec.iter())
-                                        .map(|(&x, &y)| [-x, y])
-                                        .collect();
-                                    let label = self
-                                        .spectra
-                                        .get(i)
-                                        .map(|s| s.name.clone())
-                                        .unwrap_or_else(|| format!("Spectrum {}", i + 1));
-                                    plot_ui.line(Line::new(pts).name(label).width(1.1_f32));
-                                }
-                            } else if let Some(ref wn) = self.wavenumbers {
-                                for s in &self.spectra {
-                                    let pts: PlotPoints = wn
-                                        .iter()
-                                        .zip(s.intensities.iter())
-                                        .map(|(&x, &y)| [-x, y])
-                                        .collect();
-                                    plot_ui.line(Line::new(pts).name(&s.name).width(1.1_f32));
-                                }
-                            }
-                        },
+                ui.vertical(|ui| {
+                    ui.set_width(half_w);
+                    ui.label(
+                        egui::RichText::new(format!("Original Sample Spectra ({})", self.spectra.len()))
+                            .strong(),
                     );
+                    ui.allocate_ui(egui::vec2(half_w, top_h), |ui| {
+                        spectroscopic_plot("raw_spectra_plot", self.reset_main_plots, "Absorbance [a.u.]")
+                            .show(ui, |plot_ui| {
+                                if !plot_raw.is_empty() {
+                                    for (i, y_vec) in plot_raw.iter().enumerate() {
+                                        let pts: PlotPoints = plot_wn
+                                            .iter()
+                                            .zip(y_vec.iter())
+                                            .map(|(&x, &y)| [-x, y])
+                                            .collect();
+                                        let label = self
+                                            .spectra
+                                            .get(i)
+                                            .map(|s| s.name.clone())
+                                            .unwrap_or_else(|| format!("Spectrum {}", i + 1));
+                                        plot_ui.line(Line::new(pts).name(label).width(1.2_f32));
+                                    }
+                                } else if let Some(ref wn) = self.wavenumbers {
+                                    for s in &self.spectra {
+                                        let pts: PlotPoints = wn
+                                            .iter()
+                                            .zip(s.intensities.iter())
+                                            .map(|(&x, &y)| [-x, y])
+                                            .collect();
+                                        plot_ui.line(Line::new(pts).name(&s.name).width(1.2_f32));
+                                    }
+                                }
+                            });
+                    });
                 });
 
                 // Top right: Atmospheric spectra (ATM)
-                ui.allocate_ui(egui::vec2(half_w, top_h), |ui| {
-                    spectroscopic_plot("atm_spectra_plot", self.reset_main_plots).show(
-                        ui,
-                        |plot_ui| {
-                            if !plot_atm.is_empty() {
-                                for (i, y_vec) in plot_atm.iter().enumerate() {
-                                    let pts: PlotPoints = plot_wn
-                                        .iter()
-                                        .zip(y_vec.iter())
-                                        .map(|(&x, &y)| [-x, y])
-                                        .collect();
-                                    let label = self
-                                        .atm_spectra
-                                        .get(i)
-                                        .map(|s| s.name.clone())
-                                        .unwrap_or_else(|| format!("ATM {}", i + 1));
-                                    plot_ui.line(Line::new(pts).name(label).width(1.1_f32));
-                                }
-                            } else if let Some(ref wn) = self.wavenumbers {
-                                for s in &self.atm_spectra {
-                                    let pts: PlotPoints = wn
-                                        .iter()
-                                        .zip(s.intensities.iter())
-                                        .map(|(&x, &y)| [-x, y])
-                                        .collect();
-                                    plot_ui.line(Line::new(pts).name(&s.name).width(1.1_f32));
-                                }
-                            }
-                        },
+                ui.vertical(|ui| {
+                    ui.set_width(half_w);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Atmospheric Reference Spectra — ATM ({})",
+                            self.atm_spectra.len()
+                        ))
+                        .strong(),
                     );
+                    ui.allocate_ui(egui::vec2(half_w, top_h), |ui| {
+                        spectroscopic_plot("atm_spectra_plot", self.reset_main_plots, "Absorbance [a.u.]")
+                            .show(ui, |plot_ui| {
+                                if !plot_atm.is_empty() {
+                                    for (i, y_vec) in plot_atm.iter().enumerate() {
+                                        let pts: PlotPoints = plot_wn
+                                            .iter()
+                                            .zip(y_vec.iter())
+                                            .map(|(&x, &y)| [-x, y])
+                                            .collect();
+                                        let label = self
+                                            .atm_spectra
+                                            .get(i)
+                                            .map(|s| s.name.clone())
+                                            .unwrap_or_else(|| format!("ATM {}", i + 1));
+                                        plot_ui.line(Line::new(pts).name(label).width(1.2_f32));
+                                    }
+                                } else if let Some(ref wn) = self.wavenumbers {
+                                    for s in &self.atm_spectra {
+                                        let pts: PlotPoints = wn
+                                            .iter()
+                                            .zip(s.intensities.iter())
+                                            .map(|(&x, &y)| [-x, y])
+                                            .collect();
+                                        plot_ui.line(Line::new(pts).name(&s.name).width(1.2_f32));
+                                    }
+                                }
+                            });
+                    });
                 });
             });
 
             ui.add_space(4.0);
 
             // Bottom plot: Corrected spectra + dashed raw spectra
+            let corr_title = if self.corr_spectra.is_empty() {
+                "Corrected Spectra (solid) vs. Original (dashed) — run Correct! to compute".to_string()
+            } else {
+                format!(
+                    "Corrected Spectra ({}) — solid vs. original dashed",
+                    self.corr_spectra.len()
+                )
+            };
+            ui.label(egui::RichText::new(corr_title).strong());
             ui.allocate_ui(egui::vec2(avail.x, bot_h), |ui| {
-                spectroscopic_plot("corrected_spectra_plot", self.reset_main_plots).show(
-                    ui,
-                    |plot_ui| {
-                        if !self.corr_spectra.is_empty() {
-                            for (i, corr_y) in self.corr_spectra.iter().enumerate() {
-                                let label = self
-                                    .spectra
-                                    .get(i)
-                                    .map(|s| format!("Corr: {}", s.name))
-                                    .unwrap_or_else(|| format!("Corrected {}", i + 1));
-                                let corr_pts: PlotPoints = plot_wn
+                spectroscopic_plot(
+                    "corrected_spectra_plot",
+                    self.reset_main_plots,
+                    "Absorbance [a.u.]",
+                )
+                .show(ui, |plot_ui| {
+                    if !self.corr_spectra.is_empty() {
+                        for (i, corr_y) in self.corr_spectra.iter().enumerate() {
+                            let label = self
+                                .spectra
+                                .get(i)
+                                .map(|s| format!("Corr: {}", s.name))
+                                .unwrap_or_else(|| format!("Corrected {}", i + 1));
+                            let corr_pts: PlotPoints = plot_wn
+                                .iter()
+                                .zip(corr_y.iter())
+                                .map(|(&x, &y)| [-x, y])
+                                .collect();
+                            plot_ui.line(Line::new(corr_pts).name(label).width(1.6_f32));
+
+                            if let Some(raw_y) = plot_raw.get(i) {
+                                let raw_pts: PlotPoints = plot_wn
                                     .iter()
-                                    .zip(corr_y.iter())
+                                    .zip(raw_y.iter())
                                     .map(|(&x, &y)| [-x, y])
                                     .collect();
-                                plot_ui.line(Line::new(corr_pts).name(label).width(1.6_f32));
-
-                                if let Some(raw_y) = plot_raw.get(i) {
-                                    let raw_pts: PlotPoints = plot_wn
-                                        .iter()
-                                        .zip(raw_y.iter())
-                                        .map(|(&x, &y)| [-x, y])
-                                        .collect();
-                                    plot_ui.line(
-                                        Line::new(raw_pts)
-                                            .width(0.8_f32)
-                                            .color(egui::Color32::from_gray(130))
-                                            .style(LineStyle::Dashed { length: 4.0 }),
-                                    );
+                                let mut raw_line = Line::new(raw_pts)
+                                    .width(0.9_f32)
+                                    .color(egui::Color32::from_gray(140))
+                                    .style(LineStyle::Dashed { length: 4.0 });
+                                if i == 0 {
+                                    raw_line = raw_line.name("Original (dashed)");
                                 }
+                                plot_ui.line(raw_line);
                             }
                         }
-                    },
-                );
+                    }
+                });
             });
 
             self.reset_main_plots = false;
@@ -1041,10 +1137,16 @@ impl eframe::App for VaporFitApp {
                             self.show_optimum_win = false;
                         }
                         egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.label(
+                                egui::RichText::new("Minimum marks optimal Savitzky–Golay window width (SD = std after smoothing, SDV = derivative variance, SSI = smoothness index).")
+                                    .small()
+                                    .weak(),
+                            );
                             Plot::new("optimum_sg_plot")
-                                .legend(Legend::default())
+                                .legend(Legend::default().position(Corner::LeftTop))
                                 .x_axis_label("Window width (SG points)")
                                 .y_axis_label("Normalized metric")
+                                .y_axis_min_width(50.0)
                                 .show(ui, |plot_ui| {
                                     let make_pts = |ys: &[f64]| -> PlotPoints {
                                         opt.param_list
@@ -1088,9 +1190,10 @@ impl eframe::App for VaporFitApp {
                     }
                     egui::CentralPanel::default().show(ctx, |ui| {
                         Plot::new("subtraction_params_plot")
-                            .legend(Legend::default())
+                            .legend(Legend::default().position(Corner::LeftTop))
                             .x_axis_label("Spectrum index")
                             .y_axis_label("Subtraction coefficient")
+                            .y_axis_min_width(50.0)
                             .show(ui, |plot_ui| {
                                 let n_atm = self.fit_params[0].len();
                                 for a in 0..n_atm {
@@ -1136,9 +1239,10 @@ impl eframe::App for VaporFitApp {
                             ui.horizontal(|ui| {
                                 ui.allocate_ui(egui::vec2(half_w, top_h), |ui| {
                                     Plot::new("pca_ev_before")
-                                        .legend(Legend::default())
+                                        .legend(Legend::default().position(Corner::LeftTop))
                                         .x_axis_label("PC number")
-                                        .y_axis_label("Explained variance (Before)")
+                                        .y_axis_label("Explained variance")
+                                        .y_axis_min_width(54.0)
                                         .show(ui, |plot_ui| {
                                             let n =
                                                 raw.explained_variance.len().saturating_sub(2).max(1);
@@ -1153,9 +1257,10 @@ impl eframe::App for VaporFitApp {
 
                                 ui.allocate_ui(egui::vec2(half_w, top_h), |ui| {
                                     Plot::new("pca_ev_after")
-                                        .legend(Legend::default())
+                                        .legend(Legend::default().position(Corner::LeftTop))
                                         .x_axis_label("PC number")
-                                        .y_axis_label("Explained variance (After)")
+                                        .y_axis_label("Explained variance")
+                                        .y_axis_min_width(54.0)
                                         .show(ui, |plot_ui| {
                                             let n =
                                                 cor.explained_variance.len().saturating_sub(2).max(1);
@@ -1173,7 +1278,7 @@ impl eframe::App for VaporFitApp {
 
                             ui.horizontal(|ui| {
                                 ui.allocate_ui(egui::vec2(half_w, bot_h), |ui| {
-                                    spectroscopic_plot("pca_pc_before", false).show(
+                                    spectroscopic_plot("pca_pc_before", false, "Loading [a.u.]").show(
                                         ui,
                                         |plot_ui| {
                                             for (k, comp) in raw.components.iter().enumerate() {
@@ -1191,7 +1296,7 @@ impl eframe::App for VaporFitApp {
                                 });
 
                                 ui.allocate_ui(egui::vec2(half_w, bot_h), |ui| {
-                                    spectroscopic_plot("pca_pc_after", false).show(
+                                    spectroscopic_plot("pca_pc_after", false, "Loading [a.u.]").show(
                                         ui,
                                         |plot_ui| {
                                             for (k, comp) in cor.components.iter().enumerate() {
@@ -1221,7 +1326,7 @@ impl eframe::App for VaporFitApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("VaporFit v2.0.0 (Rust Edition)").strong());
+                    ui.label(egui::RichText::new("VaporFit v2.0.1 (Rust Edition)").strong());
                     ui.label("Automated Atmospheric Correction in FTIR Spectroscopy");
                     ui.add_space(4.0);
                     ui.label("Authors: Przemysław Pastwa, Piotr Bruździak");
@@ -1241,17 +1346,29 @@ impl eframe::App for VaporFitApp {
     }
 }
 
+fn load_app_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: include_bytes!("../assets/icon_64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
-            .with_title("VaporFit 2.0 — FTIR Atmospheric Correction"),
+            .with_title("VaporFit 2.0.1 — FTIR Atmospheric Correction")
+            .with_icon(load_app_icon()),
         ..Default::default()
     };
 
     eframe::run_native(
-        "VaporFit 2.0",
+        "VaporFit 2.0.1",
         options,
-        Box::new(|_cc| Ok(Box::new(VaporFitApp::default()))),
+        Box::new(|cc| {
+            apply_theme(&cc.egui_ctx, true);
+            Ok(Box::new(VaporFitApp::default()))
+        }),
     )
 }
