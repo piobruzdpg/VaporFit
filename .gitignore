@@ -1,13 +1,24 @@
-
-# Mac OS
+# macOS
 .DS_Store
+__MACOSX/
+
+# Editors / IDEs
+.idea/
+.vscode/
 
 # Python
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Environments
 .venv/
 env/
 venv/
+
+# Rust build artifacts
+rust/target/
+
+# Local build / release outputs
+dist/
+build/
+*.dmg
+*.app/

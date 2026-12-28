@@ -1,0 +1,11 @@
+[package]
+name = "vaporfit_rs"
+version = "2.0.0"
+edition = "2021"
+
+[dependencies]
+nalgebra = "0.33"
+eframe = "0.29"
+egui_plot = "0.29"
+rfd = "0.15"
+chrono = "0.4"
