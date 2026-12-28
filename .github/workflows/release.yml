@@ -1,0 +1,168 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing or new GitHub release tag to upload binaries to (e.g. v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Determine release tag
+        id: meta
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${{ github.repository }}" --title "VaporFit $TAG" --generate-notes
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon (arm64)
+            os: macos-14
+            target: aarch64-apple-darwin
+            asset: macOS_AppleSilicon_arm64.zip
+            platform: macos
+          - name: macOS Intel (x86_64)
+            os: macos-14
+            target: x86_64-apple-darwin
+            asset: macOS_Intel_x86_64.zip
+            platform: macos
+          - name: Windows (x86_64)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: Windows_x86_64.zip
+            platform: windows
+          - name: Linux (x86_64)
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            asset: Linux_x86_64.tar.gz
+            platform: linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: ${{ matrix.target }}
+
+      - name: Install Linux GUI dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev libglib2.0-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev pkg-config libgl1-mesa-dev
+
+      - name: Determine version & tag
+        id: meta
+        shell: bash
+        run: |
+          VER=$(grep -m1 '^version' rust/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "filename=VaporFit_${VER}_${{ matrix.asset }}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests (Linux/Windows native & macOS arm64)
+        if: matrix.target != 'x86_64-apple-darwin'
+        working-directory: rust
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release binary
+        working-directory: rust
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package macOS .app bundle
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          APP="dist/VaporFit.app"
+          mkdir -p "$APP/Contents/MacOS"
+          cp "rust/target/${{ matrix.target }}/release/vaporfit_rs" "$APP/Contents/MacOS/VaporFit"
+          chmod +x "$APP/Contents/MacOS/VaporFit"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>VaporFit</string>
+            <key>CFBundleDisplayName</key><string>VaporFit</string>
+            <key>CFBundleIdentifier</key><string>pl.edu.pg.vaporfit</string>
+            <key>CFBundleVersion</key><string>${{ steps.meta.outputs.version }}</string>
+            <key>CFBundleShortVersionString</key><string>${{ steps.meta.outputs.version }}</string>
+            <key>CFBundleExecutable</key><string>VaporFit</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          codesign --force --deep --sign - "$APP"
+          ditto -c -k --keepParent "$APP" "${{ steps.meta.outputs.filename }}"
+
+      - name: Package Windows .zip
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "rust/target/${{ matrix.target }}/release/vaporfit_rs.exe" "dist/VaporFit.exe"
+          Compress-Archive -Path "dist/VaporFit.exe" -DestinationPath "${{ steps.meta.outputs.filename }}" -Force
+
+      - name: Package Linux .tar.gz
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "rust/target/${{ matrix.target }}/release/vaporfit_rs" "dist/VaporFit"
+          chmod +x "dist/VaporFit"
+          tar -czf "${{ steps.meta.outputs.filename }}" -C dist VaporFit
+
+      - name: Upload asset to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          FILE="${{ steps.meta.outputs.filename }}"
+          gh release upload "$TAG" "$FILE" --repo "${{ github.repository }}" --clobber
